@@ -18,7 +18,7 @@ import { checkDatabase, execute, pool, row, rows, transaction } from './db.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
-const uploadsDir = process.env.VERCEL ? path.join('/tmp', 'herencia-y-tradicion-uploads') : path.join(root, 'uploads');
+const uploadsDir = path.join(root, 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
 const storage = multer.diskStorage({
@@ -63,17 +63,19 @@ const removeTemporaryUploads = async (files = []) => Promise.all(files.map(file 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
 const JWT_SECRET = process.env.JWT_SECRET || 'cambia-esta-clave-en-produccion';
-const allowedOrigins = (process.env.APP_URL || 'http://localhost:5173')
-  .split(',')
-  .map(origin => origin.trim().replace(/\/$/, ''))
-  .filter(Boolean);
+const ALLOWED_ORIGINS = new Set([
+  'http://localhost:5173',
+  'https://herenciaytradiciones.vercel.app',
+  ...String(process.env.APP_URL || '').split(',').map(origin => origin.trim()).filter(Boolean)
+]);
 
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' }, contentSecurityPolicy: false }));
 app.use(cors({
-  origin: process.env.NODE_ENV !== 'production'
-    ? true
-    : (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin.replace(/\/$/, ''))),
+  origin(origin, callback) {
+    if (!origin || process.env.NODE_ENV !== 'production' || ALLOWED_ORIGINS.has(origin)) return callback(null, true);
+    return callback(new Error('Origen no permitido por CORS.'));
+  },
   credentials: true
 }));
 app.use(express.json({ limit: '1mb' }));
@@ -476,7 +478,7 @@ app.put('/api/admin/settings', ...permit('superadmin'), validate(z.record(z.stri
   res.json({ ok: true });
 }));
 
-if (process.env.SERVE_FRONTEND === 'true') {
+if (process.env.NODE_ENV === 'production') {
   const client = path.resolve(root, '../frontend/dist');
   app.use(express.static(client));
   app.get('/{*splat}', (req, res) => { if (!req.path.startsWith('/api/')) res.sendFile(path.join(client, 'index.html')); });
@@ -487,15 +489,12 @@ app.use((error, _req, res, _next) => {
   res.status(error.status || (databaseError ? 503 : 500)).json({ error: databaseError ? 'No fue posible conectar con MySQL. Revisa las variables DB_* del archivo .env.' : error.message || 'Ocurrió un error inesperado.', details: process.env.NODE_ENV === 'development' ? error.details : undefined });
 });
 
-const isDirectExecution = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirectExecution) {
-  try {
-    await checkDatabase();
-    app.listen(PORT, () => console.log(`API lista en http://localhost:${PORT} · MySQL conectado`));
-  } catch (error) {
-    console.error('No fue posible iniciar el backend porque MySQL no está disponible:', error.message);
-    process.exit(1);
-  }
+try {
+  await checkDatabase();
+  app.listen(PORT, () => console.log(`API lista en http://localhost:${PORT} · MySQL conectado`));
+} catch (error) {
+  console.error('No fue posible iniciar el backend porque MySQL no está disponible:', error.message);
+  process.exit(1);
 }
 
 export default app;
